@@ -1,6 +1,6 @@
 package main
 
-import "github.com/Nadim147c/carve/cmd"
+import "github.com/Nadim147c/go-carve/cmd"
 
 var version string
 

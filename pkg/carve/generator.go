@@ -3,6 +3,7 @@ package carve
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -100,6 +101,7 @@ func (g *generator) writeEnum(buf *bytes.Buffer, enum Enum) {
 	eg.pascalValues = toPascalCases(enum.Values)
 	eg.valueNameMapName = g.config.PrivateVarPrefix + eg.pascalName + "ValueNameMap"
 	eg.nameValueMapName = g.config.PrivateVarPrefix + eg.pascalName + "NameValueMap"
+	eg.valueMapName = g.config.PrivateVarPrefix + eg.pascalName + "ValueMap"
 
 	comment := enum.Comment
 	if comment == "" {
@@ -163,6 +165,8 @@ type enumGenerator struct {
 	valueNameMapName string
 	// nameValueMapName is the name of the map which contains enum name=value map
 	nameValueMapName string
+	// nameValueMapName is the name of the map which contains enum name=value map
+	valueMapName string
 }
 
 type methodRelation struct {
@@ -185,6 +189,7 @@ func (e *enumGenerator) generateConstraints(methods []methodRelation) {
 	for imp := range interfaces {
 		uniqueInterfaces = append(uniqueInterfaces, imp)
 	}
+	slices.Sort(uniqueInterfaces)
 
 	// TODO: add import for interface that is not in available by default
 	fmt.Fprintf(e.buf, "type %s interface{\n%s\n}\n", constraintsName, strings.Join(uniqueInterfaces, "\n"))
@@ -194,17 +199,15 @@ func (e *enumGenerator) generateConstraints(methods []methodRelation) {
 func (e *enumGenerator) writeTextMarshal() methodRelation {
 	fmt.Fprint(e.buf, "// MarshalText implements encoding.TextMarshaler.\n")
 	if e.isIntType() {
-		fmt.Fprintf(e.buf, `
-		func (e %s) MarshalText() ([]byte, error) {
-		 return []byte(%s[e]), nil
+		fmt.Fprintf(e.buf, `func (e %s) MarshalText() ([]byte, error) {
+		 	return []byte(%s[e]), nil
 		}
 		`, e.pascalName, e.valueNameMapName)
 	} else {
-		fmt.Fprintf(e.buf, `
-		func (e %s) MarshalText() ([]byte, error) {
-		return []byte(e), nil
-		} `,
-			e.pascalName)
+		fmt.Fprintf(e.buf, `func (e %s) MarshalText() ([]byte, error) {
+			return []byte(e), nil
+		} 
+		`, e.pascalName)
 	}
 	return methodRelation{
 		imports: []string{"encoding"},
@@ -214,7 +217,8 @@ func (e *enumGenerator) writeTextMarshal() methodRelation {
 
 func (e *enumGenerator) writeTextUnmarshal() methodRelation {
 	fmt.Fprint(e.buf, "// UnmarshalText implements encoding.TextUnmarshaler.\n")
-	fmt.Fprintf(e.buf, `func (e *%s) UnmarshalText(text []byte) error {
+	if e.isIntType() {
+		fmt.Fprintf(e.buf, `func (e *%s) UnmarshalText(text []byte) error {
 		str := string(text)
 		val, ok := %s[str]
 		if !ok {
@@ -222,8 +226,19 @@ func (e *enumGenerator) writeTextUnmarshal() methodRelation {
 		}
 		*e = val
 		return nil
+		}
+		`, e.pascalName, e.nameValueMapName, e.pascalName)
+	} else {
+		fmt.Fprintf(e.buf, `func (e *%s) UnmarshalText(text []byte) error {
+			str := string(text)
+			if _, ok := %s[str]; !ok {
+			return fmt.Errorf("invalid %s: %%s", str)
+			}
+			*e = str
+			return nil
+			}
+			`, e.pascalName, e.nameValueMapName, e.pascalName)
 	}
-	`, e.pascalName, e.nameValueMapName, e.pascalName)
 	return methodRelation{
 		imports: []string{"fmt", "encoding"},
 		iface:   "encoding.TextUnmarshaler",
@@ -250,8 +265,8 @@ func (e *enumGenerator) writeValid() methodRelation {
 		fmt.Fprintf(e.buf, `func (e %s) Valid() bool { 
 		_, ok := %s[e]
 		return ok
-		} `,
-			e.pascalName, e.nameValueMapName)
+		}
+		`, e.pascalName, e.valueMapName)
 	}
 	return methodRelation{
 		imports: []string{"fmt"},
@@ -269,7 +284,8 @@ func (e *enumGenerator) writeString() methodRelation {
 	} else {
 		fmt.Fprintf(e.buf, `func (e %s) String() string { 
 		return string(e)
-		} `,
+		}
+		`,
 			e.pascalName)
 	}
 	return methodRelation{
@@ -316,24 +332,25 @@ func (e *enumGenerator) generateValuesStruct() {
 }
 
 func (e *enumGenerator) generateValuesMap() {
-	valueName := new(strings.Builder)
-	nameValue := new(strings.Builder)
 	if e.isIntType() {
+		valueName := new(strings.Builder)
+		nameValue := new(strings.Builder)
 		for i, ref := range e.valueReferences {
 			fmt.Fprintf(valueName, "%d: %s,\n", i, ref)
 			fmt.Fprintf(nameValue, "%s: %d,\n", ref, i)
 		}
+		fmt.Fprintf(e.buf, "var %s = map[%s]string{\n %s }\n ",
+			e.valueNameMapName, e.pascalName, valueName.String())
+		fmt.Fprintf(e.buf, "var %s = map[string]%s{\n %s }\n ",
+			e.nameValueMapName, e.pascalName, nameValue.String())
 	} else {
+		sb := new(strings.Builder)
 		for _, ref := range e.valueReferences {
-			fmt.Fprintf(valueName, "%s: %s,\n", ref, ref)
-			fmt.Fprintf(nameValue, "%s: %s,\n", ref, ref)
+			fmt.Fprintf(sb, "%s: struct{}{},\n", ref)
 		}
+		fmt.Fprintf(e.buf, "var %s = map[%s]struct{}{\n %s }\n ",
+			e.valueNameMapName, e.pascalName, sb.String())
 	}
-
-	fmt.Fprintf(e.buf, "var %s = map[%s]string{\n %s }\n ",
-		e.valueNameMapName, e.pascalName, valueName.String())
-	fmt.Fprintf(e.buf, "var %s = map[string]%s{\n %s }\n ",
-		e.nameValueMapName, e.pascalName, nameValue.String())
 }
 
 func generateIntStringSlice(max int) []string {

@@ -1,0 +1,15 @@
+package: foo
+private_var_prefix: _zz
+enums:
+  - name: foo
+    comment: "Foo is a type of foo."
+    values:
+      - foo
+      - bar
+      - buz
+  - name: bar
+    comment: "Bar is a type of bar."
+    values:
+      - bar
+      - buz
+      - baz

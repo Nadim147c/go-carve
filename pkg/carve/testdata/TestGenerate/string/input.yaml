@@ -1,0 +1,10 @@
+package: string_test
+private_var_prefix: _str
+enums:
+  - name: my_string_enum
+    comment: "My string enum is a type of string enum."
+    type: string
+    values:
+      - foo
+      - bar
+      - buz

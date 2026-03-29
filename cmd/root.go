@@ -5,8 +5,8 @@ import (
 	"os"
 	"regexp"
 
-	"github.com/Nadim147c/carve/pkg/carve"
 	"github.com/Nadim147c/fang"
+	"github.com/Nadim147c/go-carve/pkg/carve"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 )
@@ -34,7 +34,7 @@ var rootCmd = &cobra.Command{
 			return err
 		}
 
-		re := regexp.MustCompile(`\.ya?ml`)
+		re := regexp.MustCompile(`\.ya?ml$`)
 		outPath := re.ReplaceAllString(configPath, ".go")
 		if len(args) > 2 {
 			outPath = args[1]
