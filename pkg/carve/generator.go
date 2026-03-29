@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"fmt"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
+	"text/template"
 
 	"mvdan.cc/gofumpt/format"
 )
@@ -49,6 +51,9 @@ func (g *generator) generate() ([]byte, error) {
 
 	enumBuf := bytes.NewBuffer(nil)
 	for _, enum := range g.config.Enums {
+		for i, e := range EnumTypes.Values() {
+			fmt.Println(e, i)
+		}
 		g.writeEnum(enumBuf, enum)
 	}
 
@@ -72,302 +77,333 @@ func (g *generator) writeImports() {
 	if len(g.imports) == 0 {
 		return
 	}
-	imports := make(map[string]struct{})
+
+	uniqueMap := make(map[string]struct{})
 	for _, imp := range g.imports {
-		imports[imp] = struct{}{}
+		uniqueMap[imp] = struct{}{}
 	}
-	uniqueImports := make([]string, 0, len(imports))
-	for imp := range imports {
+
+	uniqueImports := make([]string, 0, len(uniqueMap))
+	for imp := range uniqueMap {
 		uniqueImports = append(uniqueImports, imp)
 	}
+	sort.Strings(uniqueImports)
 
 	if len(uniqueImports) == 1 {
 		fmt.Fprintf(g.buf, "import %q\n\n", uniqueImports[0])
 	} else {
 		fmt.Fprint(g.buf, "import (\n")
 		for _, imp := range uniqueImports {
-			fmt.Fprintf(g.buf, "	%q\n", imp)
+			fmt.Fprintf(g.buf, "\t%q\n", imp)
 		}
-		fmt.Fprint(g.buf, ")\n")
+		fmt.Fprint(g.buf, ")\n\n")
 	}
 }
 
 func (g *generator) writeEnum(buf *bytes.Buffer, enum Enum) {
-	var eg enumGenerator
-	eg.enum = enum
-	eg.prefix = g.config.PrivateVarPrefix
-	eg.buf = buf
-	eg.pascalName = toPascalCase(enum.Name)
-	eg.pascalValues = toPascalCases(enum.Values)
-	eg.valueNameMapName = g.config.PrivateVarPrefix + eg.pascalName + "ValueNameMap"
-	eg.nameValueMapName = g.config.PrivateVarPrefix + eg.pascalName + "NameValueMap"
-	eg.valueMapName = g.config.PrivateVarPrefix + eg.pascalName + "ValueMap"
-
-	comment := enum.Comment
-	if comment == "" {
-		comment = fmt.Sprintf("%s is an enum of %s", eg.pascalName, strings.Join(eg.pascalValues, ", "))
+	eg := &enumGenerator{
+		Enum:         enum,
+		Prefix:       g.config.PrivateVarPrefix,
+		buf:          buf,
+		PascalName:   toPascalCase(enum.Name),
+		PascalValues: toPascalCases(enum.Values),
 	}
 
-	fmt.Fprintf(buf, "// %s\ntype %s %s\n\n", comment, eg.pascalName, eg.enum.Type.String())
+	eg.VarNames.ValueMapName = eg.Prefix + eg.PascalName + "ValueNameMap"
+	eg.VarNames.NameMapValue = eg.Prefix + eg.PascalName + "NameValueMap"
+	eg.VarNames.ValueMap = eg.Prefix + eg.PascalName + "ValueMap"
+	eg.VarNames.ConstraintsName = eg.Prefix + eg.PascalName + "Constraints"
+	eg.VarNames.RawNames = eg.Prefix + eg.PascalName + "NamesRaw"
+	eg.VarNames.StructName = eg.Prefix + eg.PascalName + "InternalStruct"
 
-	stringsConsntantNames := g.config.PrivateVarPrefix + eg.pascalName + "String"
-	fmt.Fprintf(buf, "const %s = %q\n\n", stringsConsntantNames, strings.Join(enum.Values, ""))
+	if eg.isIntType() {
+		eg.Values = generateEnumValues(len(enum.Values))
+	} else {
+		eg.Values = enum.Values
+	}
 
-	eg.valueReferences = getEnumNameReferences(stringsConsntantNames, enum.Values)
+	if eg.Enum.Comment == "" {
+		eg.Enum.Comment = fmt.Sprintf("%s is an enum of %s", eg.PascalName, strings.Join(eg.PascalValues, ", "))
+	}
+
+	eg.executeTemplate(`
+		// {{.Enum.Comment}}
+		type {{.PascalName}} {{.Enum.Type}}
+
+		// {{.VarNames.RawNames}} is the raw names of the enum values
+		const {{.VarNames.RawNames}} = "{{join .Enum.Values ""}}"
+	`)
+
+	eg.ValueReferences = getEnumNameReferences(eg.VarNames.RawNames, enum.Values)
 	eg.generateValuesStruct()
 	eg.generateValuesMap()
 
-	var methodRelations []methodRelation
-	if !eg.enum.OmitValidMethod {
-		methodRelations = append(methodRelations, eg.writeValid())
+	if !eg.Enum.OmitValidMethod {
+		eg.writeValid()
 	}
-	if !eg.enum.OmitStringMethod {
-		methodRelations = append(methodRelations, eg.writeString())
+	if !eg.Enum.OmitStringMethod {
+		eg.writeString()
 	}
-	if !eg.enum.OmitTextMarshalMethod {
-		methodRelations = append(methodRelations, eg.writeTextMarshal())
+	if !eg.Enum.OmitTextMarshalMethod {
+		eg.writeTextMarshal()
 	}
-	if !eg.enum.OmitTextUnmarshalMethod {
-		methodRelations = append(methodRelations, eg.writeTextUnmarshal())
+	if !eg.Enum.OmitTextUnmarshalMethod {
+		eg.writeTextUnmarshal()
 	}
-	if !eg.enum.OmitIsOneOfMethod {
-		methodRelations = append(methodRelations, eg.writeIsOneOf())
-	}
-	if len(methodRelations) > 0 {
-		eg.generateConstraints(methodRelations)
+	if !eg.Enum.OmitIsOneOfMethod {
+		eg.writeIsOneOf()
 	}
 
-	for _, m := range methodRelations {
-		for _, imp := range m.imports {
-			g.imports = append(g.imports, imp)
-		}
+	if len(eg.Interfaces) > 0 {
+		eg.generateConstraints()
+	}
+
+	if len(eg.Imports) > 0 {
+		g.imports = append(g.imports, eg.Imports...)
 	}
 }
 
 type enumGenerator struct {
-	// enum is the enum we are generating
-	enum Enum
-	// prefix is the prefix of private variables
-	prefix string
-	// buf is the buffer we are writing to
+	// Enum is the Enum we are generating.
+	Enum Enum
+	// Prefix is the Prefix of private variables.
+	Prefix string
+	// buf is the buffer we are writing to.
 	buf *bytes.Buffer
-	// enumNamesVariable is the name of the string constant
-	// it contains string values of the enumj
-	enumNamesVariable string
-	// pascalName is the pascal case name of the enum
-	pascalName string
-	// pascalValues is the pascal case values of the enum
-	pascalValues []string
-	// valueReferences is the value references of to the
-	// string constant value (enumNamesVariable)
-	valueReferences []string
-	// valueNameMapName is the name of the map which contains enum value=name map
-	valueNameMapName string
-	// nameValueMapName is the name of the map which contains enum name=value map
-	nameValueMapName string
-	// nameValueMapName is the name of the map which contains enum name=value map
-	valueMapName string
-}
-
-type methodRelation struct {
-	imports []string
-	iface   string
-}
-
-func (e enumGenerator) isIntType() bool {
-	return e.enum.Type != EnumTypes.String
-}
-
-func (e *enumGenerator) generateConstraints(methods []methodRelation) {
-	constraintsName := e.prefix + e.pascalName + "Constraints"
-
-	interfaces := make(map[string]struct{})
-	for _, m := range methods {
-		interfaces[m.iface] = struct{}{}
+	// PascalName is the pascal case name of the enum.
+	PascalName string
+	// PascalValues is the pascal case values of the enum.
+	PascalValues []string
+	// ValueReferences is the value references of to the string constant value.
+	ValueReferences []string
+	// Values is the values of the enum in go type. This is different from
+	// Enum.Values which is always the name of the enum values.
+	Values []string
+	// Imports is the list of imports to add to the generated code.
+	Imports []string
+	// Interfaces is the list of interfaces to add to the generated code.
+	Interfaces []string
+	// VarNames is the names of the variables to use in the generated code.
+	VarNames struct {
+		// RawNames is the variable that holds the raw names of the enum values.
+		RawNames string
+		// ValueMapName is the variable that holds the map[value]name.
+		ValueMapName string
+		// NameMapValue is the variable that holds the map[name]value.
+		NameMapValue string
+		// ValueMap is the variable that holds the map[value]struct{}.
+		ValueMap string
+		// ConstraintsName is the variable that holds the constraints interface of the enum values.
+		ConstraintsName string
+		// StructName is the variable that holds the struct of the enum values.
+		StructName string
 	}
-	uniqueInterfaces := make([]string, 0, len(interfaces))
-	for imp := range interfaces {
-		uniqueInterfaces = append(uniqueInterfaces, imp)
-	}
-	slices.Sort(uniqueInterfaces)
-
-	// TODO: add import for interface that is not in available by default
-	fmt.Fprintf(e.buf, "type %s interface{\n%s\n}\n", constraintsName, strings.Join(uniqueInterfaces, "\n"))
-	fmt.Fprintf(e.buf, "var _ %s = (*%s)(nil)\n", constraintsName, e.pascalName)
 }
 
-func (e *enumGenerator) writeTextMarshal() methodRelation {
-	fmt.Fprint(e.buf, "// MarshalText implements encoding.TextMarshaler.\n")
+func (e *enumGenerator) isIntType() bool {
+	return e.Enum.Type != EnumTypes.String
+}
+
+var templateFuncs = template.FuncMap{
+	"join": strings.Join,
+}
+
+func (e *enumGenerator) executeTemplate(tmpl string) {
+	parsed := template.Must(template.New("Enum").Funcs(templateFuncs).Parse(tmpl))
+	err := parsed.Execute(e.buf, e)
+	if err != nil {
+		panic(err)
+	}
+}
+
+func (e *enumGenerator) generateConstraints() {
+	ifaceSet := make(map[string]struct{})
+	e.Interfaces = slices.DeleteFunc(e.Interfaces, func(m string) bool {
+		if _, ok := ifaceSet[m]; ok {
+			return true
+		}
+		ifaceSet[m] = struct{}{}
+		return false
+	})
+	slices.Sort(e.Interfaces)
+
+	e.executeTemplate(`
+		type {{.VarNames.ConstraintsName}} interface{
+			{{range .Interfaces -}}
+			{{.}}
+			{{end}}
+		}
+		var _ {{.VarNames.ConstraintsName}} = (*{{.PascalName}})(nil)
+	`)
+}
+
+func (e *enumGenerator) writeTextMarshal() {
 	if e.isIntType() {
-		fmt.Fprintf(e.buf, `func (e %s) MarshalText() ([]byte, error) {
-		 	return []byte(%s[e]), nil
-		}
-		`, e.pascalName, e.valueNameMapName)
-	} else {
-		fmt.Fprintf(e.buf, `func (e %s) MarshalText() ([]byte, error) {
-			return []byte(e), nil
-		} 
-		`, e.pascalName)
-	}
-	return methodRelation{
-		imports: []string{"encoding"},
-		iface:   "encoding.TextMarshaler",
-	}
-}
-
-func (e *enumGenerator) writeTextUnmarshal() methodRelation {
-	fmt.Fprint(e.buf, "// UnmarshalText implements encoding.TextUnmarshaler.\n")
-	if e.isIntType() {
-		fmt.Fprintf(e.buf, `func (e *%s) UnmarshalText(text []byte) error {
-		str := string(text)
-		val, ok := %s[str]
-		if !ok {
-			return fmt.Errorf("invalid %s: %%s", str)
-		}
-		*e = val
-		return nil
-		}
-		`, e.pascalName, e.nameValueMapName, e.pascalName)
-	} else {
-		fmt.Fprintf(e.buf, `func (e *%s) UnmarshalText(text []byte) error {
-			str := string(text)
-			if _, ok := %s[str]; !ok {
-			return fmt.Errorf("invalid %s: %%s", str)
+		e.executeTemplate(`
+			// MarshalText implements encoding.TextMarshaler.
+			func (e {{.PascalName}}) MarshalText() ([]byte, error) {
+				return []byte({{.VarNames.ValueMapName}}[e]), nil
 			}
-			*e = str
-			return nil
-			}
-			`, e.pascalName, e.nameValueMapName, e.pascalName)
-	}
-	return methodRelation{
-		imports: []string{"fmt", "encoding"},
-		iface:   "encoding.TextUnmarshaler",
-	}
-}
-
-func (e *enumGenerator) writeValid() methodRelation {
-	fmt.Fprintf(e.buf, "// Valid checks if the enum value is %s.\n", e.pascalName)
-	if e.isIntType() {
-		var negativeCheck string
-		isSigned := e.enum.Type.IsOneOf(
-			EnumTypes.Int,
-			EnumTypes.Int8,
-			EnumTypes.Int16,
-			EnumTypes.Int32,
-			EnumTypes.Int64,
-		)
-		if isSigned {
-			negativeCheck = "e >= 0 && "
-		}
-		fmt.Fprintf(e.buf, `func (e %s) Valid() bool { return %s e < %d }
-		`, e.pascalName, negativeCheck, len(e.enum.Values))
+		`)
 	} else {
-		fmt.Fprintf(e.buf, `func (e %s) Valid() bool { 
-		_, ok := %s[e]
-		return ok
-		}
-		`, e.pascalName, e.valueMapName)
-	}
-	return methodRelation{
-		imports: []string{"fmt"},
-		iface:   "fmt.Stringer",
-	}
-}
-
-func (e *enumGenerator) writeString() methodRelation {
-	fmt.Fprintf(e.buf, "// String returns the string representation of the enum value. \n")
-	if e.isIntType() {
-		fmt.Fprintf(e.buf, `func (e %s) String() string {
-		 return %s[e]
-		}
-		`, e.pascalName, e.valueNameMapName)
-	} else {
-		fmt.Fprintf(e.buf, `func (e %s) String() string { 
-		return string(e)
-		}
-		`,
-			e.pascalName)
-	}
-	return methodRelation{
-		imports: []string{"fmt"},
-		iface:   "fmt.Stringer",
-	}
-}
-
-func (e *enumGenerator) writeIsOneOf() methodRelation {
-	fmt.Fprintf(e.buf, "// IsOneOf checks if the enum value is one of the given %ss.\n", e.pascalName)
-	fmt.Fprintf(e.buf, `func (e %s) IsOneOf(s ...%s) bool {
-		 for _, v := range s {
-			if v == e {
-			 return true
+		e.executeTemplate(`
+			// MarshalText implements encoding.TextMarshaler.
+			func (e {{.PascalName}}) MarshalText() ([]byte, error) {
+				return []byte(e), nil
 			}
-		 }
-		 return false
-		}
-		`, e.pascalName, e.pascalName)
-	return methodRelation{
-		imports: nil,
-		iface:   fmt.Sprintf("IsOneOf(s ...%s) bool", e.pascalName),
+		`)
 	}
+	e.Imports = append(e.Imports, "encoding")
+	e.Interfaces = append(e.Interfaces, "encoding.TextMarshaler")
+}
+
+func (e *enumGenerator) writeTextUnmarshal() {
+	if e.isIntType() {
+		e.executeTemplate(`
+			// UnmarshalText implements encoding.TextUnmarshaler.
+			func (e *{{.PascalName}}) UnmarshalText(text []byte) error {
+				str := string(text)
+				val, ok := {{.VarNames.NameMapValue}}[str]
+				if !ok {
+					return fmt.Errorf("invalid {{.PascalName}}: %s", str)
+				}
+				*e = val
+				return nil
+			}
+		`)
+	} else {
+		e.executeTemplate(`
+			// UnmarshalText implements encoding.TextUnmarshaler.
+			func (e *{{.PascalName}}) UnmarshalText(text []byte) error {
+				str := string(text)
+				if _, ok := {{.VarNames.ValueMap}}[str]; !ok {
+					return fmt.Errorf("invalid {{.PascalName}}: %s", str)
+				}
+				*e = {{.PascalName}}(str)
+				return nil
+			}
+		`)
+	}
+
+	e.Imports = append(e.Imports, "fmt", "encoding")
+	e.Interfaces = append(e.Interfaces, "encoding.TextUnmarshaler")
+}
+
+func (e *enumGenerator) writeValid() {
+	if e.isIntType() {
+		e.executeTemplate(`
+			// Valid checks if the enum value is valid {{.PascalName}}.
+			func (e {{.PascalName}}) Valid() bool {
+				return e >= 0 && e < {{.Enum.Values | len}}
+			}
+		`)
+	} else {
+		e.executeTemplate(`
+			// Valid checks if the enum value is valid {{.PascalName}}.
+			func (e {{.PascalName}}) Valid() bool { 
+				_, ok := {{.VarNames.ValueMap}}[e]
+				return ok
+			}
+		`)
+	}
+
+	e.Imports = append(e.Imports, "fmt")
+	e.Interfaces = append(e.Interfaces, "fmt.Stringer")
+}
+
+func (e *enumGenerator) writeString() {
+	if e.isIntType() {
+		e.executeTemplate(`
+			// String returns the string representation of the enum value.
+			func (e {{.PascalName}}) String() string {
+				return {{.VarNames.ValueMapName}}[e]
+			}
+		`)
+	} else {
+		e.executeTemplate(`
+			// String returns the string representation of the enum value.
+			func (e {{.PascalName}}) String() string {
+				return string(e)
+			}
+		`)
+	}
+
+	e.Imports = append(e.Imports, "fmt")
+	e.Interfaces = append(e.Interfaces, "fmt.Stringer")
+}
+
+func (e *enumGenerator) writeIsOneOf() {
+	e.executeTemplate(`
+		// IsOneOf checks if the enum value is one of the given {{.PascalName}}s.
+		func (e {{.PascalName}}) IsOneOf(s ...{{.PascalName}}) bool {
+			for _, v := range s {
+				if v == e {
+					return true
+				}
+			}
+			return false
+		}
+	`)
+	e.Interfaces = append(e.Interfaces, fmt.Sprintf("IsOneOf(s ...%s) bool", e.PascalName))
 }
 
 func (e *enumGenerator) generateValuesStruct() {
-	names := strings.Join(e.pascalValues, ", ")
-
-	count := len(e.enum.Values)
-	var values string
-	if e.isIntType() {
-		values = strings.Join(generateIntStringSlice(count), ",")
-	} else {
-		values = strings.Join(e.valueReferences, ",")
-	}
-
-	structName := e.prefix + e.pascalName + "Struct"
-
-	fmt.Fprintf(e.buf, "type %s struct { %s %s }\n", structName, names, e.pascalName)
-	fmt.Fprintf(e.buf, "// Values returns an array of all possible value of %s.\n", e.pascalName)
-	fmt.Fprintf(e.buf, "func (%s) Values() [%d]%s {\n return [%d]%s{%s} \n}\n", structName, count, e.pascalName, count, e.pascalName, values)
-	fmt.Fprintf(e.buf, "// %ss contains all possible values of %s.\n", e.pascalName, e.pascalName)
-	fmt.Fprintf(e.buf, "var %ss = %s{ %s }\n\n", e.pascalName, structName, values)
+	e.executeTemplate(`
+		type {{.VarNames.StructName}} struct { {{join .PascalValues ", "}} {{.PascalName}} }
+		func ({{.VarNames.StructName}}) Values() [{{.Values | len}}]{{.PascalName}} {
+			return [{{.Values | len}}]{{.PascalName}}{ {{join .Values ", "}} }
+		}
+		var {{.PascalName}}s = {{.VarNames.StructName}}{ {{join .Values ", "}} }
+	`)
 }
 
 func (e *enumGenerator) generateValuesMap() {
 	if e.isIntType() {
-		valueName := new(strings.Builder)
-		nameValue := new(strings.Builder)
-		for i, ref := range e.valueReferences {
-			fmt.Fprintf(valueName, "%d: %s,\n", i, ref)
-			fmt.Fprintf(nameValue, "%s: %d,\n", ref, i)
+		valToNameSB := new(strings.Builder)
+		nameToValSB := new(strings.Builder)
+		for i, ref := range e.ValueReferences {
+			fmt.Fprintf(valToNameSB, "\t%d: %s,\n", i, ref)
+			fmt.Fprintf(nameToValSB, "\t%s: %d,\n", ref, i)
 		}
-		fmt.Fprintf(e.buf, "var %s = map[%s]string{\n %s }\n ",
-			e.valueNameMapName, e.pascalName, valueName.String())
-		fmt.Fprintf(e.buf, "var %s = map[string]%s{\n %s }\n ",
-			e.nameValueMapName, e.pascalName, nameValue.String())
+		e.executeTemplate(`
+		var {{.VarNames.ValueMapName}} = map[{{.PascalName}}]string{
+			{{range $i, $ref := .ValueReferences -}}
+			{{$i}}: {{$ref}},
+			{{end}}
+		}
+		var {{.VarNames.NameMapValue}} = map[string]{{.PascalName}}{
+			{{range $i, $ref := .ValueReferences -}}
+			{{$ref}}: {{$i}},
+			{{end}}
+		}
+		`)
+		return
 	} else {
-		sb := new(strings.Builder)
-		for _, ref := range e.valueReferences {
-			fmt.Fprintf(sb, "%s: struct{}{},\n", ref)
+		e.executeTemplate(`
+		var {{.VarNames.ValueMap}} = map[{{.PascalName}}]struct{}{
+			{{range .ValueReferences -}}
+			{{.}}: struct{}{},
+			{{end}}
 		}
-		fmt.Fprintf(e.buf, "var %s = map[%s]struct{}{\n %s }\n ",
-			e.valueNameMapName, e.pascalName, sb.String())
+		`)
 	}
 }
 
-func generateIntStringSlice(max int) []string {
-	s := make([]string, max)
-	for i := range max {
+func generateEnumValues(n int) []string {
+	s := make([]string, n)
+	for i := range n {
 		s[i] = strconv.Itoa(i)
 	}
 	return s
 }
 
 func getEnumNameReferences(varName string, values []string) []string {
-	valuesRef := make([]string, len(values))
-	var lastIdx int
-	for i, value := range values {
-		end := lastIdx + len(value)
-		valuesRef[i] = fmt.Sprintf("%s[%d:%d]", varName, lastIdx, end)
-		lastIdx = end
+	refs := make([]string, len(values))
+	var offset int
+	for i, val := range values {
+		end := offset + len(val)
+		refs[i] = fmt.Sprintf("%s[%d:%d]", varName, offset, end)
+		offset = end
 	}
-	return valuesRef
+	return refs
 }

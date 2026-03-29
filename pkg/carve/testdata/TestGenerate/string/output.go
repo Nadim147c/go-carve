@@ -8,25 +8,24 @@ import (
 // My string enum is a type of string enum.
 type MyStringEnum string
 
-const _strMyStringEnumString = "foobarbuz"
+// _strMyStringEnumNamesRaw is the raw names of the enum values
+const _strMyStringEnumNamesRaw = "foobarbuz"
 
-type _strMyStringEnumStruct struct{ Foo, Bar, Buz MyStringEnum }
+type _strMyStringEnumInternalStruct struct{ Foo, Bar, Buz MyStringEnum }
 
-// Values returns an array of all possible value of MyStringEnum.
-func (_strMyStringEnumStruct) Values() [3]MyStringEnum {
-	return [3]MyStringEnum{_strMyStringEnumString[0:3], _strMyStringEnumString[3:6], _strMyStringEnumString[6:9]}
+func (_strMyStringEnumInternalStruct) Values() [3]MyStringEnum {
+	return [3]MyStringEnum{foo, bar, buz}
 }
 
-// MyStringEnums contains all possible values of MyStringEnum.
-var MyStringEnums = _strMyStringEnumStruct{_strMyStringEnumString[0:3], _strMyStringEnumString[3:6], _strMyStringEnumString[6:9]}
+var MyStringEnums = _strMyStringEnumInternalStruct{foo, bar, buz}
 
-var _strMyStringEnumValueNameMap = map[MyStringEnum]struct{}{
-	_strMyStringEnumString[0:3]: {},
-	_strMyStringEnumString[3:6]: {},
-	_strMyStringEnumString[6:9]: {},
+var _strMyStringEnumValueMap = map[MyStringEnum]struct{}{
+	_strMyStringEnumNamesRaw[0:3]: {},
+	_strMyStringEnumNamesRaw[3:6]: {},
+	_strMyStringEnumNamesRaw[6:9]: {},
 }
 
-// Valid checks if the enum value is MyStringEnum.
+// Valid checks if the enum value is valid MyStringEnum.
 func (e MyStringEnum) Valid() bool {
 	_, ok := _strMyStringEnumValueMap[e]
 	return ok
@@ -45,10 +44,10 @@ func (e MyStringEnum) MarshalText() ([]byte, error) {
 // UnmarshalText implements encoding.TextUnmarshaler.
 func (e *MyStringEnum) UnmarshalText(text []byte) error {
 	str := string(text)
-	if _, ok := _strMyStringEnumNameValueMap[str]; !ok {
+	if _, ok := _strMyStringEnumValueMap[str]; !ok {
 		return fmt.Errorf("invalid MyStringEnum: %s", str)
 	}
-	*e = str
+	*e = MyStringEnum(str)
 	return nil
 }
 

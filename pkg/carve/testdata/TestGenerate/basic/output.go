@@ -8,32 +8,33 @@ import (
 // Foo is a type of foo.
 type Foo uint
 
-const _zzFooString = "foobarbuz"
+// _zzFooNamesRaw is the raw names of the enum values
+const _zzFooNamesRaw = "foobarbuz"
 
-type _zzFooStruct struct{ Foo, Bar, Buz Foo }
+type _zzFooInternalStruct struct{ Foo, Bar, Buz Foo }
 
-// Values returns an array of all possible value of Foo.
-func (_zzFooStruct) Values() [3]Foo {
+func (_zzFooInternalStruct) Values() [3]Foo {
 	return [3]Foo{0, 1, 2}
 }
 
-// Foos contains all possible values of Foo.
-var Foos = _zzFooStruct{0, 1, 2}
+var Foos = _zzFooInternalStruct{0, 1, 2}
 
 var _zzFooValueNameMap = map[Foo]string{
-	0: _zzFooString[0:3],
-	1: _zzFooString[3:6],
-	2: _zzFooString[6:9],
+	0: _zzFooNamesRaw[0:3],
+	1: _zzFooNamesRaw[3:6],
+	2: _zzFooNamesRaw[6:9],
 }
 
 var _zzFooNameValueMap = map[string]Foo{
-	_zzFooString[0:3]: 0,
-	_zzFooString[3:6]: 1,
-	_zzFooString[6:9]: 2,
+	_zzFooNamesRaw[0:3]: 0,
+	_zzFooNamesRaw[3:6]: 1,
+	_zzFooNamesRaw[6:9]: 2,
 }
 
-// Valid checks if the enum value is Foo.
-func (e Foo) Valid() bool { return e < 3 }
+// Valid checks if the enum value is valid Foo.
+func (e Foo) Valid() bool {
+	return e >= 0 && e < 3
+}
 
 // String returns the string representation of the enum value.
 func (e Foo) String() string {
@@ -78,32 +79,33 @@ var _ _zzFooConstraints = (*Foo)(nil)
 // Bar is a type of bar.
 type Bar uint
 
-const _zzBarString = "barbuzbaz"
+// _zzBarNamesRaw is the raw names of the enum values
+const _zzBarNamesRaw = "barbuzbaz"
 
-type _zzBarStruct struct{ Bar, Buz, Baz Bar }
+type _zzBarInternalStruct struct{ Bar, Buz, Baz Bar }
 
-// Values returns an array of all possible value of Bar.
-func (_zzBarStruct) Values() [3]Bar {
+func (_zzBarInternalStruct) Values() [3]Bar {
 	return [3]Bar{0, 1, 2}
 }
 
-// Bars contains all possible values of Bar.
-var Bars = _zzBarStruct{0, 1, 2}
+var Bars = _zzBarInternalStruct{0, 1, 2}
 
 var _zzBarValueNameMap = map[Bar]string{
-	0: _zzBarString[0:3],
-	1: _zzBarString[3:6],
-	2: _zzBarString[6:9],
+	0: _zzBarNamesRaw[0:3],
+	1: _zzBarNamesRaw[3:6],
+	2: _zzBarNamesRaw[6:9],
 }
 
 var _zzBarNameValueMap = map[string]Bar{
-	_zzBarString[0:3]: 0,
-	_zzBarString[3:6]: 1,
-	_zzBarString[6:9]: 2,
+	_zzBarNamesRaw[0:3]: 0,
+	_zzBarNamesRaw[3:6]: 1,
+	_zzBarNamesRaw[6:9]: 2,
 }
 
-// Valid checks if the enum value is Bar.
-func (e Bar) Valid() bool { return e < 3 }
+// Valid checks if the enum value is valid Bar.
+func (e Bar) Valid() bool {
+	return e >= 0 && e < 3
+}
 
 // String returns the string representation of the enum value.
 func (e Bar) String() string {
